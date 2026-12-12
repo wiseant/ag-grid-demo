@@ -17,9 +17,30 @@ import { CheckboxEditor, CheckboxRenderer } from './CheckboxCell';
 import RowActionsRenderer from './RowActionsRenderer';
 import SortableHeader, { setSnapshotSort } from './SortableHeader';
 
-const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
-const money = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY', minimumFractionDigits: 2 });
-const formatMoney = (value: number | null | undefined) => (value == null ? '' : money.format(value));
+/** 四舍五入（负数按远离 0 舍入），避免 Math.round 对负数的半入行为不对称。 */
+const roundTo = (value: number, digits: number) => {
+  const factor = 10 ** digits;
+  const scaled = Math.abs(value) * factor;
+  const rounded = Math.sign(value) * Math.round(scaled + Number.EPSILON * Math.max(1, scaled));
+  const result = rounded / factor;
+  return Object.is(result, -0) ? 0 : result;
+};
+const round2 = (value: number) => roundTo(value, 2);
+const round3 = (value: number) => roundTo(value, 3);
+
+// 币种由单据表头声明，表格内只显示数字，不写死货币符号。
+const decimal2 = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const formatDecimal2 = (value: number | null | undefined) => (value == null ? '' : decimal2.format(value));
+
+// 只有用户编辑和粘贴算“输入”；派生更新使用独立 source，避免回灌造成死循环。
+const SOURCE_AMOUNT = 'amountRecalc';
+const SOURCE_QTY_FROM_AMOUNT = 'qtyFromAmount';
+const SOURCE_PRICE_FROM_AMOUNT = 'priceFromAmount';
+const MANUAL_SOURCES = new Set(['edit', 'paste']);
+const isManualSource = (source?: string | null) => Boolean(source && MANUAL_SOURCES.has(source));
+const isFiniteNumber = (value: number | null | undefined): value is number => value != null && Number.isFinite(value);
+const isPositiveDivisor = (value: number | null | undefined): value is number =>
+  isFiniteNumber(value) && value > 0;
 
 /** 空值保持 null：空串/非数字都返回 null，不用 0 冒充未输入。 */
 const numberParser = (params: { newValue: string | null | undefined }): number | null => {
@@ -82,7 +103,7 @@ function parseTsv(text: string): string[][] {
 }
 
 function parsePastedValue(field: string | undefined, raw: string): string | number | boolean | null {
-  if (field === 'qty' || field === 'price') return numberParser({ newValue: raw });
+  if (field === 'qty' || field === 'price' || field === 'amount') return numberParser({ newValue: raw });
   if (field === 'enabled') return enabledParser({ newValue: raw });
   return raw;
 }
@@ -93,8 +114,8 @@ const INITIAL_ROWS: OrderRow[] = [
   { id: 'seed-3', product: '机械键盘 87键', qty: 3, stock: 260, price: 499, amount: 1497, enabled: false },
 ];
 
-// Excel 示例与表格列一一对应：商品 / 可用库存(只读) / 数量 / 单价 / 金额(只读) / 启用
-const SAMPLE_HEADERS = ['商品名称', '可用库存(只读)', '数量', '单价', '金额(自动算)', '启用'];
+// Excel 示例与表格列一一对应：商品 / 可用库存(只读) / 数量 / 单价 / 金额(可输入) / 启用
+const SAMPLE_HEADERS = ['商品名称', '可用库存(只读)', '数量', '单价', '金额(可输入)', '启用'];
 const SAMPLE_ROWS: string[][] = [
   ['小米 15 Ultra', '999', '2', '6499', '', '是'],
   ['索尼 WH-1000XM6', '999', '1', '2999', '', '是'],
@@ -129,6 +150,7 @@ export default function OrderGrid() {
   const [stats, setStats] = useState({ rows: INITIAL_ROWS.length, total: 0 });
   const apiRef = useRef<GridApi<OrderRow> | null>(null);
   const freezingRef = useRef(false);
+  const pasteSyncRef = useRef(false);
 
   const pushLog = useCallback((message: string) => {
     const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
@@ -248,30 +270,107 @@ export default function OrderGrid() {
     pushLog(`删除行：${product}`);
   }, [pushLog, refreshStats]);
 
-  const recalculateAmount = useCallback((node: IRowNode<OrderRow>) => {
-    const row = node.data;
-    if (!row) return;
-    const amount = row.qty == null || row.price == null ? null : round2(row.qty * row.price);
-    if (row.amount !== amount) node.setDataValue('amount', amount, 'amountRecalc');
-  }, []);
+  /** 派生字段统一写入：永远使用独立 source，保证不会被当成用户输入再次触发联动。 */
+  const setDerivedValue = useCallback(
+    (node: IRowNode<OrderRow>, field: 'qty' | 'price' | 'amount', value: number | null, source: string) => {
+      const row = node.data;
+      if (!row || row[field] === value) return;
+      node.setDataValue(field, value, source);
+      const label = field === 'qty' ? '数量' : field === 'price' ? '单价' : '金额';
+      pushLog(`  └ 联动更新${label} = ${value == null ? '空' : value} [${source}]`);
+    },
+    [pushLog],
+  );
 
-  // 需求 3：监听单元格值变更。数量/单价变化时重算金额；金额自身变化不再触发重算，避免递归。
+  /** 单字段手动编辑后的联动。只有 edit/paste 会调用到这里。 */
+  const applyLinkage = useCallback(
+    (node: IRowNode<OrderRow>, changedField: 'qty' | 'price' | 'amount') => {
+      const row = node.data;
+      if (!row) return;
+      const { qty, price, amount } = row;
+
+      if (changedField === 'qty') {
+        // 数量 + 单价都在：金额以乘法为准（规则 1 优先）。
+        if (isFiniteNumber(qty) && isFiniteNumber(price)) {
+          setDerivedValue(node, 'amount', round2(qty * price), SOURCE_AMOUNT);
+          return;
+        }
+        // 数量非空、单价为空、金额非空：反推单价。
+        if (isFiniteNumber(qty) && !isFiniteNumber(price) && isFiniteNumber(amount) && isPositiveDivisor(qty)) {
+          setDerivedValue(node, 'price', round3(amount / qty), SOURCE_PRICE_FROM_AMOUNT);
+          return;
+        }
+        // 用户清空数量：金额清空，不做反推。
+        if (!isFiniteNumber(qty)) setDerivedValue(node, 'amount', null, SOURCE_AMOUNT);
+        return;
+      }
+
+      if (changedField === 'price') {
+        if (isFiniteNumber(price) && isFiniteNumber(qty)) {
+          setDerivedValue(node, 'amount', round2(qty * price), SOURCE_AMOUNT);
+          return;
+        }
+        if (isFiniteNumber(price) && !isFiniteNumber(qty) && isFiniteNumber(amount) && isPositiveDivisor(price)) {
+          setDerivedValue(node, 'qty', round3(amount / price), SOURCE_QTY_FROM_AMOUNT);
+          return;
+        }
+        if (!isFiniteNumber(price)) setDerivedValue(node, 'amount', null, SOURCE_AMOUNT);
+        return;
+      }
+
+      // 手动输入金额：单价优先反推数量；单价为 0/空时再按数量反推单价；两因子都空不处理。
+      if (!isFiniteNumber(amount)) return;
+      if (isPositiveDivisor(price)) {
+        setDerivedValue(node, 'qty', round3(amount / price), SOURCE_QTY_FROM_AMOUNT);
+        return;
+      }
+      if (isPositiveDivisor(qty)) {
+        setDerivedValue(node, 'price', round3(amount / qty), SOURCE_PRICE_FROM_AMOUNT);
+      }
+    },
+    [setDerivedValue],
+  );
+
+  /** 粘贴后的整行协调：qty+price 优先算金额；否则用金额补齐缺失因子。 */
+  const reconcilePastedRow = useCallback(
+    (node: IRowNode<OrderRow>) => {
+      const row = node.data;
+      if (!row) return;
+      const { qty, price, amount } = row;
+      if (isFiniteNumber(qty) && isFiniteNumber(price)) {
+        setDerivedValue(node, 'amount', round2(qty * price), SOURCE_AMOUNT);
+        return;
+      }
+      if (isFiniteNumber(qty) && isFiniteNumber(amount) && isPositiveDivisor(qty)) {
+        setDerivedValue(node, 'price', round3(amount / qty), SOURCE_PRICE_FROM_AMOUNT);
+        return;
+      }
+      if (isFiniteNumber(price) && isFiniteNumber(amount) && isPositiveDivisor(price)) {
+        setDerivedValue(node, 'qty', round3(amount / price), SOURCE_QTY_FROM_AMOUNT);
+      }
+    },
+    [setDerivedValue],
+  );
+
+  // 监听单元格值变更：只有用户编辑/粘贴触发联动，派生 source 直接跳过，避免死循环。
   const onCellValueChanged = useCallback(
     (event: CellValueChangedEvent<OrderRow>) => {
       const field = event.colDef.field;
       pushLog(`cellValueChanged：第 ${(event.rowIndex ?? 0) + 1} 行 · ${field} → ${JSON.stringify(event.newValue)} [${event.source}]`);
-      if (field === 'qty' || field === 'price') {
-        recalculateAmount(event.node);
-        const row = event.node.data;
-        if (row) pushLog(`  └ 联动重算金额 = ${formatMoney(row.amount)}`);
+      if (
+        isManualSource(event.source) &&
+        !pasteSyncRef.current &&
+        (field === 'qty' || field === 'price' || field === 'amount')
+      ) {
+        applyLinkage(event.node, field);
       }
       // 编辑了哨兵行 → 转正并自动补下一行空行（粘贴场景由 handlePaste 统一补，避免逐格重复）
-      if (event.node.data?.spare && event.source !== 'paste') {
+      if (event.node.data?.spare && isManualSource(event.source) && !pasteSyncRef.current) {
         ensureTrailingBlankRow(event.api);
       }
       refreshStats();
     },
-    [pushLog, recalculateAmount, ensureTrailingBlankRow, refreshStats],
+    [pushLog, applyLinkage, ensureTrailingBlankRow, refreshStats],
   );
 
   // 需求 1：Community 版没有 ClipboardModule，自己监听 paste、解析 TSV、按需增行、写入数据。
@@ -329,31 +428,51 @@ export default function OrderGrid() {
         setPasteInfo(`自行解析粘贴 ${data.length} 行到已有区域（无需增行）`);
       }
 
-      const skipped: string[] = [];
-      columns.forEach((currentColumn, columnIndex) => {
-        const colDef = currentColumn.getColDef();
-        const field = colDef.field;
-        if (!field || colDef.editable === false) {
-          if (field) skipped.push(String(colDef.headerName ?? field));
-          return;
+      // 先锁定目标行：新增行已经进入 grid；命中的哨兵行直接转正，避免被重复当成空行。
+      const targetNodes: IRowNode<OrderRow>[] = [];
+      for (let rowIndex = 0; rowIndex < data.length; rowIndex += 1) {
+        const node = api.getDisplayedRowAtIndex(startRow + rowIndex);
+        if (!node?.data) continue;
+        if (node.data.spare) {
+          node.data.spare = false;
+          api.redrawRows({ rowNodes: [node] });
         }
-        data.forEach((clipboardRow, rowIndex) => {
-          const node = api.getDisplayedRowAtIndex(startRow + rowIndex);
-          if (!node?.data) return;
-          const value = parsePastedValue(field, clipboardRow[columnIndex] ?? '');
-          if ((node.data as unknown as Record<string, unknown>)[field] !== value) {
-            node.setDataValue(field, value, 'paste');
+        targetNodes.push(node);
+      }
+
+      // 整批写入期间挂起逐格联动，避免列顺序影响结果。
+      const skipped: string[] = [];
+      pasteSyncRef.current = true;
+      try {
+        columns.forEach((currentColumn, columnIndex) => {
+          const colDef = currentColumn.getColDef();
+          const field = colDef.field;
+          if (!field || colDef.editable === false) {
+            if (field) skipped.push(String(colDef.headerName ?? field));
+            return;
           }
-          if (node.data.spare) api.applyTransaction({ update: [{ ...node.data, spare: false }] });
+          data.forEach((clipboardRow, rowIndex) => {
+            const node = targetNodes[rowIndex];
+            if (!node?.data) return;
+            const value = parsePastedValue(field, clipboardRow[columnIndex] ?? '');
+            if ((node.data as unknown as Record<string, unknown>)[field] !== value) {
+              node.setDataValue(field, value, 'paste');
+            }
+          });
         });
-      });
+      } finally {
+        pasteSyncRef.current = false;
+      }
+
+      // 每行只协调一次：qty+price 优先算金额，否则用金额补齐缺失因子。
+      targetNodes.forEach((node) => reconcilePastedRow(node));
       if (skipped.length) pushLog(`只读列已忽略粘贴值：${skipped.join('、')}`);
 
       ensureTrailingBlankRow(api);
-      pushLog('paste 完成，数据已写入');
+      pushLog('paste 完成，数据已写入并按行统一协调联动');
       refreshStats();
     },
-    [pushLog, ensureTrailingBlankRow, refreshStats],
+    [pushLog, ensureTrailingBlankRow, reconcilePastedRow, refreshStats],
   );
 
   const columnDefs = useMemo<ColDef<OrderRow>[]>(
@@ -398,17 +517,19 @@ export default function OrderGrid() {
         headerComponent: SortableHeader,
         cellEditor: 'agNumberCellEditor',
         valueParser: numberParser,
-        valueFormatter: (params) => formatMoney(params.value),
+        valueFormatter: (params) => formatDecimal2(params.value),
       },
       {
-        headerName: '金额（自动计算）',
+        headerName: '金额（可输入）',
         field: 'amount',
         flex: 1,
         minWidth: 160,
-        editable: false,
+        editable: true,
         headerComponent: SortableHeader,
+        cellEditor: 'agNumberCellEditor',
         cellClass: 'amount-cell',
-        valueFormatter: (params) => formatMoney(params.value),
+        valueParser: numberParser,
+        valueFormatter: (params) => formatDecimal2(params.value),
       },
       {
         headerName: '启用',
@@ -507,7 +628,7 @@ export default function OrderGrid() {
         </div>
         <div className="stat-bar">
           <span>当前数据行 <strong>{stats.rows}</strong></span>
-          <span>金额合计 <strong>{formatMoney(stats.total)}</strong></span>
+          <span>金额合计 <strong>{formatDecimal2(stats.total)}</strong></span>
         </div>
       </section>
 
@@ -516,7 +637,7 @@ export default function OrderGrid() {
           <span className="badge">2 · 3</span>
           <div>
             <h2>内嵌组件 &amp; 值变更监听</h2>
-            <p>双击「商品名称」弹出 AutoComplete（宽度自适应单元格）；「启用」列点击/双击切换 Checkbox。数量或单价留空则金额为空，否则自动重算。</p>
+            <p>双击「商品名称」弹出 AutoComplete；「启用」列点击切换 Checkbox。数量/单价/金额三向联动：数量×单价算金额（2 位），金额÷单价算数量、金额÷数量算单价（3 位）；手动输入金额时单价优先反推数量。联动结果使用独立事件源，不会回灌死循环。</p>
           </div>
         </div>
         <div className="log-head"><span>事件日志（最近 {logs.length} 条）</span><button type="button" onClick={() => setLogs([])}>清空</button></div>
