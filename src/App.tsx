@@ -1,19 +1,44 @@
-import OrderGrid from './components/OrderGrid.tsx';
+import { useState } from 'react';
+import ProductArchive from './modules/product-archive/ProductArchive';
+import PurchaseContract from './modules/purchase-contract/PurchaseContract';
+import SalesOrder from './modules/sales-order/SalesOrder';
+
+type TabKey = 'archive' | 'purchase' | 'sales';
+
+const TABS: { key: TabKey; label: string; hint: string }[] = [
+  { key: 'archive', label: '商品档案维护', hint: '过滤 / 分页 / 无哨兵行' },
+  { key: 'purchase', label: '采购合同明细', hint: '与基线 OrderGrid 等价' },
+  { key: 'sales', label: '销售订单明细', hint: '联动 + 库存超限标红' },
+];
 
 export default function App() {
+  const [active, setActive] = useState<TabKey>('purchase');
+
   return (
     <main className="page">
       <header className="hero">
-        <h1>AG Grid 能力验证 Demo</h1>
-        <p className="subtitle">React + TypeScript + AG Grid 37 Community (MIT) · 三项能力开箱验证</p>
-        <div className="feature-row">
-          <div><span>01</span> Excel 区域粘贴 · 自动增行</div>
-          <div><span>02</span> AutoComplete / Checkbox 内嵌</div>
-          <div><span>03</span> 值变更监听 · 金额联动</div>
-        </div>
+        <h1>AG Grid 组件封装演进版</h1>
+        <p className="subtitle">grid-kit 泛型表格壳 + hooks · 三个业务模块共用同一套横切能力</p>
+        <nav className="tabs" aria-label="业务模块">
+          {TABS.map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              className={active === tab.key ? 'is-active' : ''}
+              onClick={() => setActive(tab.key)}
+            >
+              <strong>{tab.label}</strong>
+              <small>{tab.hint}</small>
+            </button>
+          ))}
+        </nav>
       </header>
-      <OrderGrid />
-      <footer className="footer">AG Grid 37 Community (MIT) · Vite · React 19 · 粘贴能力由应用自行实现</footer>
+
+      {active === 'archive' && <ProductArchive />}
+      {active === 'purchase' && <PurchaseContract />}
+      {active === 'sales' && <SalesOrder />}
+
+      <footer className="footer">AG Grid 37 Community (MIT) · Vite · React 19 · 粘贴 / 复制 / 快照排序均由应用自行实现</footer>
     </main>
   );
 }

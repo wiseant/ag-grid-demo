@@ -324,3 +324,79 @@ button { font-family: inherit; cursor: pointer; }
 .sortable-header.is-sortable { cursor: pointer; }
 .sortable-header-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sortable-header-arrow { color: #2563eb; font-weight: 700; font-size: 14px; line-height: 1; }
+.sortable-header-filter {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #9ca3af;
+}
+.sortable-header-filter:hover { background: #dbeafe; color: #1d4ed8; }
+
+/* 演进版：业务模块 tab 与主表区 */
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.tabs button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 14px;
+  border: 1px solid #e3e6ec;
+  border-radius: 8px;
+  background: #fff;
+  color: #374151;
+  text-align: left;
+}
+.tabs button strong { font-size: 13px; font-weight: 620; }
+.tabs button small { font-size: 11px; color: #9ca3af; }
+.tabs button.is-active { border-color: #2563eb; background: #eff4ff; color: #1d4ed8; }
+.tabs button.is-active small { color: #3b82f6; }
+
+.module { display: block; }
+.master-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px;
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  background: #fff;
+  border: 1px solid #e3e6ec;
+  border-radius: 10px;
+}
+.master-bar label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #6b7280; }
+.master-bar input {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  background: #f9fafb;
+  color: #111827;
+  font: inherit;
+  font-size: 13px;
+}
+.master-hint { margin-left: auto; color: #9ca3af; font-size: 12px; }
+.primary-action {
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 6px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+}
+.primary-action:hover { background: #1d4ed8; }
+
+.exceeded-count { color: #b91c1c; }
+.exceeded-count strong { color: #b91c1c; }
+.ag-cell.stock-exceeded {
+  background: #fef2f2 !important;
+  color: #b91c1c !important;
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px #fca5a5 !important;
+}
