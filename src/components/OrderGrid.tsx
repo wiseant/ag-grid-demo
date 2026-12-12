@@ -402,34 +402,10 @@ export default function OrderGrid() {
         column = api.getDisplayedColAfter(column);
       }
 
-      const existingRows = api.getDisplayedRowCount();
-      const rowsToAddCount = startRow + data.length - 1 - (existingRows - 1);
-
-      if (rowsToAddCount > 0) {
-        const addedRows: OrderRow[] = [];
-        for (let index = 0; index < rowsToAddCount; index += 1) {
-          const clipboardRow = data[data.length - rowsToAddCount + index] ?? data[0];
-          const row: Record<string, unknown> = { enabled: true };
-          columns.forEach((currentColumn, columnIndex) => {
-            const field = currentColumn.getColDef().field;
-            if (field && currentColumn.getColDef().editable !== false) {
-              row[field] = parsePastedValue(field, clipboardRow[columnIndex] ?? '');
-            }
-          });
-          row.id = crypto.randomUUID();
-          row.spare = false;
-          addedRows.push(row as unknown as OrderRow);
-        }
-        api.applyTransaction({ add: addedRows });
-        const message = `自行解析粘贴 ${data.length} 行 × ${data[0].length} 列，自动增行 ${rowsToAddCount} 行`;
-        setPasteInfo(message);
-        pushLog(message);
-      } else {
-        setPasteInfo(`自行解析粘贴 ${data.length} 行到已有区域（无需增行）`);
-      }
-
-      // 先锁定目标行：新增行已经进入 grid；命中的哨兵行直接转正，避免被重复当成空行。
-      const targetNodes: IRowNode<OrderRow>[] = [];
+      // 先锁定已经存在的目标行，并把命中的哨兵行转正。
+      // 必须在增行前做：增行后 postSortRows 会把哨兵行挪到末尾，
+      // 再按显示位置找行就会把 Excel 行序对错。
+      const existingTargets: IRowNode<OrderRow>[] = [];
       for (let rowIndex = 0; rowIndex < data.length; rowIndex += 1) {
         const node = api.getDisplayedRowAtIndex(startRow + rowIndex);
         if (!node?.data) continue;
@@ -437,8 +413,28 @@ export default function OrderGrid() {
           node.data.spare = false;
           api.redrawRows({ rowNodes: [node] });
         }
-        targetNodes.push(node);
+        existingTargets.push(node);
       }
+
+      // 缺几行就加几行空行；数据统一在写入阶段按 Excel 行序灌入，不在增行时预填。
+      const rowsToAddCount = data.length - existingTargets.length;
+      let addedNodes: IRowNode<OrderRow>[] = [];
+      if (rowsToAddCount > 0) {
+        const addedRows: OrderRow[] = Array.from({ length: rowsToAddCount }, () => ({
+          ...makeBlankRow(),
+          spare: false,
+        }));
+        const transaction = api.applyTransaction({ add: addedRows });
+        addedNodes = transaction?.add ?? [];
+        const message = `自行解析粘贴 ${data.length} 行 × ${data[0].length} 列，自动增行 ${rowsToAddCount} 行`;
+        setPasteInfo(message);
+        pushLog(message);
+      } else {
+        setPasteInfo(`自行解析粘贴 ${data.length} 行到已有区域（无需增行）`);
+      }
+
+      // 按 Excel 行序锁定节点：已有行在前，新增行在后，与增行后的显示顺序无关。
+      const targetNodes: IRowNode<OrderRow>[] = [...existingTargets, ...addedNodes];
 
       // 整批写入期间挂起逐格联动，避免列顺序影响结果。
       const skipped: string[] = [];
