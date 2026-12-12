@@ -15,9 +15,9 @@ npm run dev
 
 ### 1. Excel 区域复制 → 粘贴 → 自动增行（自行实现）
 
-- 点页面上的「复制 6 行示例数据」按钮，或直接在 Excel 里选中一个区域 Ctrl+C。
-- 点表格单元格按 Ctrl+V。**Excel 列与表格列一一对应**：商品 / 可用库存(只读) / 数量 / 单价 / 金额(可输入) / 启用。
-- 行数不够时用 `applyTransaction({ add })` 补足；只读列（库存）在 Excel 中即使有值也忽略。
+- 点页面上的「复制 6 行示例数据」按钮，或直接在 Excel 里选中一个区域 Ctrl+C。示例剪贴板只含数据行，不含表头。
+- 点表格单元格按 Ctrl+V。**Excel 列与表格可见列一一对应**：商品编码 / 商品名称(只读) / 规格(只读) / 可用库存(只读) / 数量 / 单价 / 金额(可输入) / 启用。隐藏的商品ID不参与映射。
+- 行数不够时用 `applyTransaction({ add })` 补足；只读列（名称/规格/库存）在 Excel 中即使有值也忽略。
 
 **实现**（`OrderGrid.tsx` 的 `handlePaste` + `parseTsv`）：Community 版没有剪贴板模块，全部自己来——
 
@@ -35,12 +35,17 @@ npm run dev
 
 ### 3. 单元格内嵌 AutoComplete / Checkbox
 
-- **AutoComplete**：双击「商品名称」列 → 弹出输入框，输入关键字实时过滤，上下键 + 回车选择。编辑器用 `eGridCell.getBoundingClientRect().width` 锁定为单元格实际宽度（v37 的 popup 编辑器默认宽度不匹配单元格）。
+- **AutoComplete**：双击「商品编码」列 → 弹出 5 列下拉（商品ID / 编码 / 名称 / 规格 / 库存），输入关键字按任意列实时过滤，上下键 + 回车或点击选择。
+- 上下键移动高亮行，回车提交的是**当前高亮行**（不是输入框里的文本）。键盘事件用输入框上的原生 capture 监听抢在 AG Grid 编辑器之前处理——AG Grid 会先消费 Enter 直接提交原文本。
+- 选中后一次回写 5 列：商品ID（隐藏只读）、商品编码、商品名称（只读）、规格（只读）、可用库存（只读）。回写使用独立 source `productSelect`，不触发金额联动和重复补哨兵行。
+- 候选数据定义在 `types.ts` 的 `PRODUCTS`，当前是内存静态对象数组；后续可替换为后端查询结果。
+- 下拉列表用 React portal 挂到 `document.body` + `position: fixed` 定位，脱离 AG Grid 单元格/视口的 `overflow` 裁剪；下方空间不足时自动上翻，外部滚动时关闭。
+- 编辑器输入框仍用 `eGridCell.getBoundingClientRect()` 锁定单元格宽高；下拉列表单独给到 560px 宽、260px 最大高度。
 - **Checkbox**：「启用」列点击或双击切换。
 
 ### 4. 值变更监听 → 数量 / 单价 / 金额三向联动
 
-只有 `edit` 和 `paste` 算用户输入；派生更新使用独立 source（`amountRecalc` / `qtyFromAmount` / `priceFromAmount`），监听器直接跳过，杜绝死循环。
+只有 `edit` 和 `paste` 算用户输入；派生更新使用独立 source（`amountRecalc` / `qtyFromAmount` / `priceFromAmount` / `productSelect`），监听器直接跳过，杜绝死循环。
 
 | 手动输入 | 条件 | 结果 |
 |---|---|---|

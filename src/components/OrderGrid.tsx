@@ -11,7 +11,7 @@ import {
   type PostSortRowsParams,
   type RowClassParams,
 } from 'ag-grid-community';
-import { PRODUCTS, type OrderRow } from '../types';
+import { PRODUCTS, type OrderRow, type ProductOption } from '../types';
 import AutoCompleteEditor from './AutoCompleteEditor';
 import { CheckboxEditor, CheckboxRenderer } from './CheckboxCell';
 import RowActionsRenderer from './RowActionsRenderer';
@@ -36,6 +36,7 @@ const formatDecimal2 = (value: number | null | undefined) => (value == null ? ''
 const SOURCE_AMOUNT = 'amountRecalc';
 const SOURCE_QTY_FROM_AMOUNT = 'qtyFromAmount';
 const SOURCE_PRICE_FROM_AMOUNT = 'priceFromAmount';
+const SOURCE_PRODUCT_SELECT = 'productSelect';
 const MANUAL_SOURCES = new Set(['edit', 'paste']);
 const isManualSource = (source?: string | null) => Boolean(source && MANUAL_SOURCES.has(source));
 const isFiniteNumber = (value: number | null | undefined): value is number => value != null && Number.isFinite(value);
@@ -109,22 +110,35 @@ function parsePastedValue(field: string | undefined, raw: string): string | numb
 }
 
 const INITIAL_ROWS: OrderRow[] = [
-  { id: 'seed-1', product: '苹果 iPhone 16 Pro', qty: 2, stock: 128, price: 8999, amount: 17998, enabled: true },
-  { id: 'seed-2', product: '联想 ThinkPad X1', qty: 1, stock: 45, price: 12999, amount: 12999, enabled: true },
-  { id: 'seed-3', product: '机械键盘 87键', qty: 3, stock: 260, price: 499, amount: 1497, enabled: false },
+  {
+    id: 'seed-1', productId: 'P001', productCode: 'IP16P-256',
+    product: '苹果 iPhone 16 Pro', spec: '256GB / 钛金属', qty: 2, stock: 128,
+    price: 8999, amount: 17998, enabled: true,
+  },
+  {
+    id: 'seed-2', productId: 'P004', productCode: 'TX1-G7-32',
+    product: '联想 ThinkPad X1', spec: '14" / i7 / 32GB', qty: 1, stock: 45,
+    price: 12999, amount: 12999, enabled: true,
+  },
+  {
+    id: 'seed-3', productId: 'P010', productCode: 'KB87-R',
+    product: '机械键盘 87键', spec: '87键 / 红轴 / RGB', qty: 3, stock: 260,
+    price: 499, amount: 1497, enabled: false,
+  },
 ];
 
-// Excel 示例与表格列一一对应：商品 / 可用库存(只读) / 数量 / 单价 / 金额(可输入) / 启用
-const SAMPLE_HEADERS = ['商品名称', '可用库存(只读)', '数量', '单价', '金额(可输入)', '启用'];
+// Excel 示例与表格可见列一一对应：编码 / 名称(只读) / 规格(只读) / 库存(只读) / 数量 / 单价 / 金额 / 启用
+const SAMPLE_HEADERS = ['商品编码', '商品名称(只读)', '规格(只读)', '可用库存(只读)', '数量', '单价', '金额(可输入)', '启用'];
 const SAMPLE_ROWS: string[][] = [
-  ['小米 15 Ultra', '999', '2', '6499', '', '是'],
-  ['索尼 WH-1000XM6', '999', '1', '2999', '', '是'],
-  ['显示器 27寸 4K', '999', '4', '1899', '', '是'],
-  ['MacBook Air M4', '999', '1', '8999', '', '是'],
-  ['罗技 MX Master 4', '999', '2', '899', '', '是'],
-  ['华为 Mate 70', '999', '3', '5999', '', '是'],
+  ['MI15U-16', '小米 15 Ultra', '16GB+512GB / 黑色', '64', '2', '6499', '', '是'],
+  ['WH1000XM6', '索尼 WH-1000XM6', '头戴降噪 / 黑色', '76', '1', '2999', '', '是'],
+  ['MON-27-4K', '显示器 27寸 4K', '27" / 3840×2160 / IPS', '31', '4', '1899', '', '是'],
+  ['MBA-M4-16', 'MacBook Air M4', '13" / M4 / 16GB', '52', '1', '8999', '', '是'],
+  ['MXM4-石墨', '罗技 MX Master 4', '无线鼠标 / 石墨黑', '140', '2', '899', '', '是'],
+  ['HW-M70-512', '华为 Mate 70', '512GB / 曜石黑', '88', '3', '5999', '', '是'],
 ];
-const SAMPLE_TSV = [SAMPLE_HEADERS.join('\t'), ...SAMPLE_ROWS.map((row) => row.join('\t'))].join('\n');
+// 剪贴板只放数据行；表头仅用于页面预览，不应被当作数据粘贴进表格。
+const SAMPLE_TSV = SAMPLE_ROWS.map((row) => row.join('\t')).join('\n');
 
 const gridTheme = themeQuartz.withParams({
   fontFamily: 'system-ui, "Microsoft YaHei", sans-serif',
@@ -134,7 +148,10 @@ const gridTheme = themeQuartz.withParams({
 
 const makeBlankRow = (): OrderRow => ({
   id: crypto.randomUUID(),
+  productId: '',
+  productCode: '',
   product: '',
+  spec: '',
   qty: null,
   stock: null,
   price: null,
@@ -156,6 +173,22 @@ export default function OrderGrid() {
     const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
     setLogs((previous) => [`[${time}] ${message}`, ...previous].slice(0, 40));
   }, []);
+
+  /** 选择商品后一次性回写 5 列；独立 source 不触发金额联动或重复补哨兵行。 */
+  const applyProductSelection = useCallback(
+    (node: IRowNode<OrderRow>, product: ProductOption) => {
+      const write = <K extends keyof OrderRow>(field: K, value: OrderRow[K]) => {
+        if (node.data && node.data[field] !== value) node.setDataValue(field, value, SOURCE_PRODUCT_SELECT);
+      };
+      write('productId', product.id);
+      write('productCode', product.code);
+      write('product', product.name);
+      write('spec', product.spec);
+      write('stock', product.stock);
+      pushLog(`选择商品 ${product.code}：已回写商品ID / 编码 / 名称 / 规格 / 可用库存`);
+    },
+    [pushLog],
+  );
 
   /** 统计时跳过哨兵空行，行数与金额合计都只算真实数据行。 */
   const refreshStats = useCallback(() => {
@@ -357,6 +390,13 @@ export default function OrderGrid() {
     (event: CellValueChangedEvent<OrderRow>) => {
       const field = event.colDef.field;
       pushLog(`cellValueChanged：第 ${(event.rowIndex ?? 0) + 1} 行 · ${field} → ${JSON.stringify(event.newValue)} [${event.source}]`);
+      // 商品编码手动编辑（含下拉选择）命中候选时，统一回写 5 列。
+      // 放在网格事件里而不是编辑器回调里，避免回车提交时编辑器已卸载导致回写丢失。
+      if (field === 'productCode' && event.source === 'edit' && !pasteSyncRef.current) {
+        const raw = String(event.newValue ?? '').trim();
+        const product = PRODUCTS.find((item) => item.code === raw || item.id === raw || item.name === raw);
+        if (product) applyProductSelection(event.node, product);
+      }
       if (
         isManualSource(event.source) &&
         !pasteSyncRef.current &&
@@ -370,7 +410,7 @@ export default function OrderGrid() {
       }
       refreshStats();
     },
-    [pushLog, applyLinkage, ensureTrailingBlankRow, refreshStats],
+    [pushLog, applyLinkage, applyProductSelection, ensureTrailingBlankRow, refreshStats],
   );
 
   // 需求 1：Community 版没有 ClipboardModule，自己监听 paste、解析 TSV、按需增行、写入数据。
@@ -474,15 +514,41 @@ export default function OrderGrid() {
   const columnDefs = useMemo<ColDef<OrderRow>[]>(
     () => [
       {
-        headerName: '商品名称',
-        field: 'product',
-        flex: 2,
-        minWidth: 190,
+        headerName: '商品ID',
+        field: 'productId',
+        hide: true,
+        editable: false,
+        sortable: false,
+        filter: false,
+      },
+      {
+        headerName: '商品编码',
+        field: 'productCode',
+        flex: 1,
+        minWidth: 150,
         editable: true,
         headerComponent: SortableHeader,
         cellEditor: AutoCompleteEditor,
         cellEditorPopup: true,
         cellEditorParams: { options: PRODUCTS },
+      },
+      {
+        headerName: '商品名称（只读）',
+        field: 'product',
+        flex: 2,
+        minWidth: 190,
+        editable: false,
+        headerComponent: SortableHeader,
+        cellClass: 'readonly-cell',
+      },
+      {
+        headerName: '规格（只读）',
+        field: 'spec',
+        flex: 1,
+        minWidth: 160,
+        editable: false,
+        headerComponent: SortableHeader,
+        cellClass: 'readonly-cell',
       },
       {
         headerName: '可用库存（只读）',
@@ -565,7 +631,7 @@ export default function OrderGrid() {
     try {
       await navigator.clipboard.writeText(SAMPLE_TSV);
       setPasteInfo('示例数据已复制，点击网格最后一个单元格后按 Ctrl+V');
-      pushLog('已复制 6 行 × 6 列 TSV（含只读库存列）到系统剪贴板');
+      pushLog('已复制 6 行 × 8 列 TSV（隐藏商品ID不参与 Excel 映射）到系统剪贴板');
     } catch {
       setPasteInfo('自动复制失败，请手动选中下方表格后复制');
     }
@@ -578,7 +644,7 @@ export default function OrderGrid() {
           <span className="badge">1</span>
           <div>
             <h2>Excel 区域复制 → 粘贴 → 自动增行</h2>
-            <p>Community 版无 ClipboardModule，粘贴由应用自己解析。Excel 列与表格列一一对应；只读列在 Excel 中有值也会被忽略。末尾始终保留一个空行，排序时也排最后。</p>
+            <p>Community 版无 ClipboardModule，粘贴由应用自己解析。Excel 列与表格可见列一一对应（隐藏的商品ID不参与）；只读列有值也会被忽略。末尾始终保留一个空行，排序时也排最后。</p>
           </div>
         </div>
         <div className="sample-bar">
@@ -633,7 +699,7 @@ export default function OrderGrid() {
           <span className="badge">2 · 3</span>
           <div>
             <h2>内嵌组件 &amp; 值变更监听</h2>
-            <p>双击「商品名称」弹出 AutoComplete；「启用」列点击切换 Checkbox。数量/单价/金额三向联动：数量×单价算金额（2 位），金额÷单价算数量、金额÷数量算单价（3 位）；手动输入金额时单价优先反推数量。联动结果使用独立事件源，不会回灌死循环。</p>
+            <p>双击「商品编码」弹出 5 列 AutoComplete，选择后回写商品ID（隐藏只读）/编码/名称/规格/库存；「启用」列点击切换 Checkbox。数量/单价/金额三向联动：数量×单价算金额（2 位），金额÷单价算数量、金额÷数量算单价（3 位）；手动输入金额时单价优先反推数量。联动结果使用独立事件源，不会回灌死循环。</p>
           </div>
         </div>
         <div className="log-head"><span>事件日志（最近 {logs.length} 条）</span><button type="button" onClick={() => setLogs([])}>清空</button></div>

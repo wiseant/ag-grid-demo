@@ -113,22 +113,40 @@ button { font-family: inherit; cursor: pointer; }
   font: inherit;
   background: #fff;
 }
+/* 下拉列表通过 portal 挂到 body，用 fixed 定位，脱离单元格 overflow 裁剪 */
 .autocomplete-list {
-  position: absolute;
-  z-index: 100;
-  top: 100%;
-  left: 0;
-  min-width: 100%;
   margin: 0;
   padding: 4px;
   list-style: none;
+  overflow: auto;
   background: #fff;
   border: 1px solid #d1d5db;
   border-radius: 6px;
-  box-shadow: 0 8px 20px rgb(0 0 0 / 14%);
+  box-shadow: 0 12px 28px rgb(0 0 0 / 18%);
+  font-size: 12px;
 }
-.autocomplete-list li { padding: 7px 10px; border-radius: 4px; white-space: nowrap; cursor: pointer; }
-.autocomplete-list li.is-active, .autocomplete-list li:hover { background: #eff4ff; color: #1d4ed8; }
+.autocomplete-list li {
+  display: grid;
+  grid-template-columns: 70px 110px minmax(150px, 1.5fr) minmax(140px, 1.3fr) 60px;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 4px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.autocomplete-list li > span { overflow: hidden; text-overflow: ellipsis; }
+.autocomplete-list li.autocomplete-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f8fafc;
+  color: #6b7280;
+  font-weight: 600;
+  cursor: default;
+}
+.autocomplete-list li.is-active,
+.autocomplete-list li:not(.autocomplete-head):hover { background: #eff4ff; color: #1d4ed8; }
 .checkbox-cell { display: inline-flex; align-items: center; gap: 6px; height: 100%; cursor: pointer; }
 .checkbox-editor { width: 16px; height: 16px; }
 
