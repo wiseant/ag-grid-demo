@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type ClipboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { AgGridReact } from 'ag-grid-react';
 import {
   themeQuartz,
@@ -44,6 +44,14 @@ const isManualSource = (source?: string | null) => Boolean(source && MANUAL_SOUR
 const isFiniteNumber = (value: number | null | undefined): value is number => value != null && Number.isFinite(value);
 const isPositiveDivisor = (value: number | null | undefined): value is number =>
   isFiniteNumber(value) && value > 0;
+
+/** 自绘选区：AG Grid v37 的 CellSelectionModule 属于 Enterprise，MIT 版自己维护矩形范围。 */
+interface CopyRange {
+  startRow: number;
+  endRow: number;
+  startCol: number;
+  endCol: number;
+}
 
 /** 空值保持 null：空串/非数字都返回 null，不用 0 冒充未输入。 */
 const numberParser = (params: { newValue: string | null | undefined }): number | null => {
@@ -111,6 +119,23 @@ function parsePastedValue(field: string | undefined, raw: string): string | numb
   return raw;
 }
 
+/** TSV 字段转义：含 tab / 换行 / 引号时用双引号包裹，双引号自身翻倍。 */
+const escapeTsvCell = (value: string) =>
+  /[\t\r\n"]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+
+/** 复制时使用单元格显示文本（含 valueFormatter），隐藏列不在 displayedColumns 中，自然不会复制。 */
+const getCellTextForCopy = (api: GridApi<OrderRow>, node: IRowNode<OrderRow>, column: Column<OrderRow>) => {
+  const colDef = column.getColDef();
+  const field = colDef.field;
+  const data = node.data;
+  const value = field && data ? (data as unknown as Record<string, unknown>)[field] : undefined;
+  const formatter = colDef.valueFormatter as ((params: unknown) => string | null | undefined) | undefined;
+  const text = typeof formatter === 'function'
+    ? formatter({ value, data, node, colDef, column, api })
+    : value;
+  return text == null ? '' : String(text);
+};
+
 const INITIAL_ROWS: OrderRow[] = [
   {
     id: 'seed-1', productId: 'P001', productCode: 'IP16P-256',
@@ -168,9 +193,13 @@ export default function OrderGrid() {
   const [logs, setLogs] = useState<string[]>([]);
   const [stats, setStats] = useState({ rows: INITIAL_ROWS.length, total: 0 });
   const [productSearchNode, setProductSearchNode] = useState<IRowNode<OrderRow> | null>(null);
+  const [copyRange, setCopyRange] = useState<CopyRange | null>(null);
   const apiRef = useRef<GridApi<OrderRow> | null>(null);
   const freezingRef = useRef(false);
   const pasteSyncRef = useRef(false);
+  const copyRangeRef = useRef<CopyRange | null>(null);
+  const draggingCopyRangeRef = useRef(false);
+  const gridWrapRef = useRef<HTMLDivElement>(null);
 
   const pushLog = useCallback((message: string) => {
     const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
@@ -202,6 +231,85 @@ export default function OrderGrid() {
     },
     [productSearchNode, applyProductSelection],
   );
+
+  const updateCopyRange = useCallback((next: CopyRange | null) => {
+    copyRangeRef.current = next;
+    setCopyRange(next);
+  }, []);
+
+  const getCellPosition = useCallback((target: EventTarget | null) => {
+    const api = apiRef.current;
+    if (!api || !(target instanceof HTMLElement)) return null;
+    if (target.closest('button, input, textarea, select')) return null;
+    const cell = target.closest('.ag-cell') as HTMLElement | null;
+    if (!cell || cell.classList.contains('ag-header-cell')) return null;
+    const rowIndex = Number(cell.closest('.ag-row')?.getAttribute('row-index'));
+    const colId = cell.getAttribute('col-id');
+    if (!Number.isFinite(rowIndex) || !colId) return null;
+    const colIndex = api.getAllDisplayedColumns().findIndex((column) => column.getColId() === colId);
+    if (colIndex < 0) return null;
+    return { row: rowIndex, col: colIndex };
+  }, []);
+
+  const handleGridMouseDown = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      const position = getCellPosition(event.target);
+      if (!position) return;
+      draggingCopyRangeRef.current = true;
+      updateCopyRange({
+        startRow: position.row,
+        endRow: position.row,
+        startCol: position.col,
+        endCol: position.col,
+      });
+    },
+    [getCellPosition, updateCopyRange],
+  );
+
+  // 直接改 class，不用 refreshCells（force 会重建 DOM，拖拽过程中会吞掉后续 mouseover）。
+  const applyCopyRangeHighlight = useCallback(() => {
+    const element = gridWrapRef.current;
+    if (!element) return;
+    const range = copyRangeRef.current;
+    const columns = apiRef.current?.getAllDisplayedColumns() ?? [];
+    const minRow = range ? Math.min(range.startRow, range.endRow) : -1;
+    const maxRow = range ? Math.max(range.startRow, range.endRow) : -1;
+    const minCol = range ? Math.min(range.startCol, range.endCol) : -1;
+    const maxCol = range ? Math.max(range.startCol, range.endCol) : -1;
+
+    element.querySelectorAll('.ag-cell').forEach((cell) => {
+      const rowIndex = Number(cell.closest('.ag-row')?.getAttribute('row-index'));
+      const colIndex = columns.findIndex((column) => column.getColId() === cell.getAttribute('col-id'));
+      const inRange = Boolean(range)
+        && rowIndex >= minRow && rowIndex <= maxRow
+        && colIndex >= minCol && colIndex <= maxCol;
+      cell.classList.toggle('copy-range-cell', inRange);
+    });
+  }, []);
+
+  // 拖拽时用 mousemove + elementFromPoint 反查当前单元格，绕开 AG Grid 对 mouseover 的消费。
+  useEffect(() => {
+    const handleMouseMove = (event: MouseEvent) => {
+      if (!draggingCopyRangeRef.current) return;
+      const element = document.elementFromPoint(event.clientX, event.clientY);
+      const position = getCellPosition(element);
+      const current = copyRangeRef.current;
+      if (!position || !current) return;
+      updateCopyRange({ ...current, endRow: position.row, endCol: position.col });
+    };
+    window.addEventListener('mousemove', handleMouseMove, true);
+    return () => window.removeEventListener('mousemove', handleMouseMove, true);
+  }, [getCellPosition, updateCopyRange]);
+
+  useEffect(() => {
+    const stopDragging = () => { draggingCopyRangeRef.current = false; };
+    window.addEventListener('mouseup', stopDragging);
+    return () => window.removeEventListener('mouseup', stopDragging);
+  }, []);
+
+  useEffect(() => {
+    applyCopyRangeHighlight();
+  }, [copyRange, applyCopyRangeHighlight]);
 
   /** 统计时跳过哨兵空行，行数与金额合计都只算真实数据行。 */
   const refreshStats = useCallback(() => {
@@ -491,6 +599,7 @@ export default function OrderGrid() {
 
       // 整批写入期间挂起逐格联动，避免列顺序影响结果。
       const skipped: string[] = [];
+      const pastedFields = new Set<string>();
       pasteSyncRef.current = true;
       try {
         columns.forEach((currentColumn, columnIndex) => {
@@ -500,6 +609,7 @@ export default function OrderGrid() {
             if (field) skipped.push(String(colDef.headerName ?? field));
             return;
           }
+          pastedFields.add(field);
           data.forEach((clipboardRow, rowIndex) => {
             const node = targetNodes[rowIndex];
             if (!node?.data) return;
@@ -513,6 +623,18 @@ export default function OrderGrid() {
         pasteSyncRef.current = false;
       }
 
+      // 粘贴了商品编码时，按编码/ID/名称反查主数据并带出名称、规格、库存、隐藏ID。
+      // 只对本次确实粘贴了编码的行生效，避免改数量时误覆盖已有商品信息。
+      if (pastedFields.has('productCode')) {
+        targetNodes.forEach((node) => {
+          const code = String(node.data?.productCode ?? '').trim();
+          if (!code) return;
+          const product = PRODUCTS.find((item) => item.code === code || item.id === code || item.name === code);
+          if (product) applyProductSelection(node, product);
+          else pushLog(`粘贴编码 ${code} 未匹配商品，未带出主数据`);
+        });
+      }
+
       // 每行只协调一次：qty+price 优先算金额，否则用金额补齐缺失因子。
       targetNodes.forEach((node) => reconcilePastedRow(node));
       if (skipped.length) pushLog(`只读列已忽略粘贴值：${skipped.join('、')}`);
@@ -521,7 +643,42 @@ export default function OrderGrid() {
       pushLog('paste 完成，数据已写入并按行统一协调联动');
       refreshStats();
     },
-    [pushLog, ensureTrailingBlankRow, reconcilePastedRow, refreshStats],
+    [pushLog, applyProductSelection, ensureTrailingBlankRow, reconcilePastedRow, refreshStats],
+  );
+
+  /** 自绘选区 Ctrl+C → 生成 TSV 写入剪贴板，可直接粘回 Excel。 */
+  const handleCopy = useCallback(
+    (event: ClipboardEvent<HTMLDivElement>) => {
+      if ((event.target as HTMLElement).closest('input, textarea')) return;
+      const api = apiRef.current;
+      const range = copyRangeRef.current;
+      if (!api || !range) return;
+
+      const displayed = api.getAllDisplayedColumns();
+      const fromRow = Math.min(range.startRow, range.endRow);
+      const toRow = Math.max(range.startRow, range.endRow);
+      const fromCol = Math.min(range.startCol, range.endCol);
+      const toCol = Math.max(range.startCol, range.endCol);
+      const columns = displayed.slice(fromCol, toCol + 1);
+      if (columns.length === 0) return;
+
+      const lines: string[] = [];
+      for (let rowIndex = fromRow; rowIndex <= toRow; rowIndex += 1) {
+        const node = api.getDisplayedRowAtIndex(rowIndex);
+        if (!node) {
+          lines.push('');
+          continue;
+        }
+        lines.push(columns.map((column) => escapeTsvCell(getCellTextForCopy(api, node, column))).join('\t'));
+      }
+
+      event.clipboardData.setData('text/plain', lines.join('\n'));
+      event.preventDefault();
+      const message = `已复制选区 ${toRow - fromRow + 1} 行 × ${columns.length} 列到剪贴板`;
+      setPasteInfo(message);
+      pushLog(message);
+    },
+    [pushLog],
   );
 
   const columnDefs = useMemo<ColDef<OrderRow>[]>(
@@ -664,7 +821,7 @@ export default function OrderGrid() {
           <span className="badge">1</span>
           <div>
             <h2>Excel 区域复制 → 粘贴 → 自动增行</h2>
-            <p>Community 版无 ClipboardModule，粘贴由应用自己解析。Excel 列与表格可见列一一对应（隐藏的商品ID不参与）；只读列有值也会被忽略。末尾始终保留一个空行，排序时也排最后。</p>
+            <p>Community 版无 ClipboardModule，粘贴/复制都由应用自己解析：选中区域 Ctrl+C 复制为 TSV，可直接粘回 Excel。Excel 列与表格可见列一一对应（隐藏的商品ID不参与）；只读列有值也会被忽略。末尾始终保留一个空行，排序时也排最后。</p>
           </div>
         </div>
         <div className="sample-bar">
@@ -688,7 +845,13 @@ export default function OrderGrid() {
       </section>
 
       <section className="panel grid-panel">
-        <div className="grid-wrap" onPaste={handlePaste}>
+        <div
+          ref={gridWrapRef}
+          className="grid-wrap"
+          onPaste={handlePaste}
+          onCopy={handleCopy}
+          onMouseDown={handleGridMouseDown}
+        >
           <AgGridReact<OrderRow>
             theme={gridTheme}
             rowData={rowData}
@@ -704,6 +867,7 @@ export default function OrderGrid() {
             }}
             onCellValueChanged={onCellValueChanged}
             onSortChanged={onSortChanged}
+            onBodyScroll={applyCopyRangeHighlight}
             animateRows
             stopEditingWhenCellsLoseFocus
           />
