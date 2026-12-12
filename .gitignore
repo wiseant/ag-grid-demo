@@ -25,3 +25,5 @@ dist-ssr
 
 # playwright-cli 测试产物
 .playwright-cli/
+*.yaml
+*.yml

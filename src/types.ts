@@ -1,10 +1,13 @@
 export interface OrderRow {
   id: string;
   product: string;
-  qty: number;
-  price: number;
-  amount: number;
+  qty: number | null;
+  stock: number | null;
+  price: number | null;
+  amount: number | null;
   enabled: boolean;
+  /** 末尾哨兵空行标记：排序时由 postSortRows 强制排到最后 */
+  spare?: boolean;
 }
 
 export const PRODUCTS: string[] = [

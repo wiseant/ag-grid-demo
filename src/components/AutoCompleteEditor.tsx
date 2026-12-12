@@ -15,6 +15,7 @@ export default function AutoCompleteEditor(props: AutoCompleteEditorProps) {
     stopEditing,
     onKeyDown,
     cellStartedEdit,
+    eGridCell,
     options = PRODUCTS,
   } = props;
 
@@ -70,8 +71,14 @@ export default function AutoCompleteEditor(props: AutoCompleteEditorProps) {
     }
   };
 
+  // popup 编辑器的百分比宽高会塌陷，用单元格实测尺寸锁定；高度保底 36px
+  const cellRect = eGridCell?.getBoundingClientRect();
+  const editorStyle = cellRect
+    ? { width: `${cellRect.width}px`, height: `${Math.max(cellRect.height, 36)}px` }
+    : undefined;
+
   return (
-    <div className="autocomplete-editor">
+    <div className="autocomplete-editor" style={editorStyle}>
       <input
         ref={inputRef}
         value={text}

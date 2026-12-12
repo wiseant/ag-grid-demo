@@ -1,6 +1,6 @@
 # AG Grid 能力验证 Demo
 
-React 19 + TypeScript + Vite 8 + **AG Grid 37 Community（MIT）**。不用 Enterprise、不依赖 ClipboardModule、无 license 无水印。三项能力全部已在浏览器中实测通过。
+React 19 + TypeScript + Vite 8 + **AG Grid 37 Community（MIT）**。不用 Enterprise、不依赖 ClipboardModule、无 license 无水印。全部能力已在浏览器中实测通过。
 
 ## 运行
 
@@ -11,41 +11,69 @@ npm run dev
 
 打开 `http://localhost:5173`。`npm run build` 做类型检查 + 生产构建。
 
-## 三项能力怎么验
+## 能力清单与验证方式
 
 ### 1. Excel 区域复制 → 粘贴 → 自动增行（自行实现）
 
 - 点页面上的「复制 6 行示例数据」按钮，或直接在 Excel 里选中一个区域 Ctrl+C。
-- 点表格**最后一行**的商品名称单元格，按 Ctrl+V。
-- 结果：3 行 → 8 行（第 3 行被覆盖 + 自动新增 5 行），金额列同步算好。
+- 点表格单元格按 Ctrl+V。**Excel 列与表格列一一对应**：商品 / 可用库存(只读) / 数量 / 单价 / 金额(只读) / 启用。
+- 行数不够时用 `applyTransaction({ add })` 补足；只读列（库存、金额）在 Excel 中即使有值也忽略。
 
-**实现方式**（`src/components/OrderGrid.tsx` 的 `handlePaste` + `parseTsv`）：
+**实现**（`OrderGrid.tsx` 的 `handlePaste` + `parseTsv`）：Community 版没有剪贴板模块，全部自己来——
 
-Community 版没有剪贴板模块，全部自己来——
+1. 表格容器监听 `onPaste`，焦点在输入框内时放行浏览器默认行为。
+2. `parseTsv` 解析 `text/plain`：tab 分列、换行分行、引号包裹与 `""` 转义、去尾随空行。
+3. `getFocusedCell()` 定位起点，`getDisplayedColAfter` 按 Excel 列数连续推出目标列；只读列占位但跳过写入。
+4. 行数不够时补行；逐列逐行 `node.setDataValue(field, value, 'paste')` 写入，触发值变更联动。
 
-1. 在表格容器上监听 `onPaste`，焦点在输入框内时放行浏览器默认行为。
-2. `parseTsv` 解析 `text/plain`：`\t` 分列、`\n/\r\n` 分行、支持引号包裹与 `""` 转义、去掉 Excel 尾随空行。
-3. 用 `api.getFocusedCell()` 定位起点，`getDisplayedColAfter` 推出本次粘贴涉及的列。
-4. 行数不够时（聚焦行 + 粘贴行数 > 当前末行），用 `applyTransaction({ add })` 补足新行。
-5)逐列逐行 `node.setDataValue(field, value, 'paste')` 写入；金额列只读跳过，由联动逻辑计算。
+### 2. 末尾自动保持一个空行（排序时也排最后）
 
-### 2. 单元格内嵌 AutoComplete / Checkbox
+- 表格始终保留一个空行；在其中填入任意值，会自动再补一个新空行。
+- 点任意列头排序，空行仍固定在最后——借鉴 Handsontable `minSpareRows` 的效果，用 `postSortRows` 回调在排序后把哨兵行挪到末尾，`sortable` 不受影响。
+- 空行不参与"当前数据行"和金额合计统计。
 
-- **AutoComplete**：双击「商品名称」列 → 弹出输入框，输入关键字（如“华为”）实时过滤候选，上下键 + 回车选择。实现：`src/components/AutoCompleteEditor.tsx`，通过 `cellEditor` 挂载，v37 的自定义编辑器是受控组件，用 `value` + `onValueChange` 通信。
-- **Checkbox**：「启用」列点击或双击即可切换。实现：`src/components/CheckboxCell.tsx`，`cellRenderer` 负责展示（点击即改），`cellEditor` 负责键盘编辑态。
+### 3. 单元格内嵌 AutoComplete / Checkbox
 
-### 3. 单元值变更监听 → 金额联动
+- **AutoComplete**：双击「商品名称」列 → 弹出输入框，输入关键字实时过滤，上下键 + 回车选择。编辑器用 `eGridCell.getBoundingClientRect().width` 锁定为单元格实际宽度（v37 的 popup 编辑器默认宽度不匹配单元格）。
+- **Checkbox**：「启用」列点击或双击切换。
 
-- 修改任意行的「数量」或「单价」，金额立刻重算，下方事件日志实时打印 `cellValueChanged`。
-- 粘贴场景同样生效：日志里能看到每个字段的 `paste` 事件以及随后触发的 `amountRecalc`。
+### 4. 值变更监听 → 金额联动 + 空值保持空
 
-**关键点**：金额列 `editable: false`，只由代码写入，避免用户手改和用户粘贴互相打架。重算走 `node.setDataValue('amount', ..., 'amountRecalc')`，监听器对 `amount` 字段本身不再重算，杜绝递归。
+- 修改数量或单价，金额自动重算；**数量或单价留空则金额为空**（不是 0）。
+- 事件日志实时打印 `cellValueChanged`，含粘贴来源和只读列忽略提示。
+- 金额列只读，只由联动逻辑写入；`node.setDataValue('amount', ..., 'amountRecalc')` 且监听器跳过 amount 自身，杜绝递归。
+
+### 5. 行操作列（固定在最右）
+
+- 最右侧两个无文字图标按钮：**⊕ 在当前行上方插入一行**、**🗑 删除当前行**。
+- 操作列 `pinned: 'right'`（横向滚动时固定）、`editable: false`、`sortable: false`。
+- **哨兵空行不显示操作按钮**；新插入的行是普通行，末尾哨兵行始终保留。
+- `addIndex` 用**数据模型索引**（`forEachNode` 序号），不是视觉 `rowIndex`——排序时两者不同。
+
+## 排序：严格快照排序（已实现）
+
+借鉴 Handsontable 早期版本的做法：**用户点列头排序只对当前快照生效，之后的增删改都不再自动重排**。
+
+**AG Grid 原生行为的实测结论**（隔离实验，读 `row-index` 真实顺序）：
+
+| 操作 | 原生是否重排 |
+|---|---|
+| 点击列头首次排序 | 是 |
+| 修改已有行的排序字段 | 否（保持快照） |
+| 删除行 | 否 |
+| 新增行 | **是**——会全局重排，并顺带纠正之前修改造成的乱序 |
+
+这正是"行为不一致"的根源：转正哨兵行、插入行都会触发重排跳位，而改数量不重排。
+
+**实现方式**：`onSortChanged` 里排序完成后立即把视觉顺序（`forEachNodeAfterFilterAndSort`）固化到 `rowData`，再 `applyColumnState` 清除 sortModel。此后无 sortModel，增删改都不重排。`freezingRef` 防止清除动作递归触发。
+
+**自定义排序箭头**：清 sortModel 会让原生箭头消失，因此可排序列统一使用 `SortableHeader` 自绘视觉标记。点击时先同步更新箭头状态，再走三态循环：无 → 升序 `↑` → 降序 `↓` → 无。箭头状态放在模块级 store，用 `useSyncExternalStore` 订阅——AG Grid 列头渲染在独立 React 树里，Context 穿不进去。固化排序后的清空 sortModel 事件不会反向抹掉箭头；用户主动取消排序时才清标记。
 
 ## 版本说明
 
-- 只用 `ag-grid-community` + `ag-grid-react`，模块通过 `<AgGridProvider modules={[AllCommunityModule]}>` 注入（v33+ 写法，不再用 `ModuleRegistry.registerModules()`）。
+- 只用 `ag-grid-community` + `ag-grid-react`，模块通过 `<AgGridProvider modules={[AllCommunityModule]}>` 注入（v33+ 写法）。
 - 主题用 Theming API `themeQuartz.withParams({...})`，不引 CSS 主题文件。
 - v37 自定义 cell editor 是受控组件（`value` / `onValueChange`），照抄老版 `getValue()` ref 写法会失效。
-- 去掉 Enterprise 后生产 bundle 从 ~3.18MB 降到 ~1.57MB（gzip 900KB → 451KB）。
+- 生产 bundle ~1.57MB（gzip ~452KB）。
 
 验证截图：`demo-verified.png`。

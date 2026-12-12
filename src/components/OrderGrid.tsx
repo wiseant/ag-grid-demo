@@ -8,18 +8,27 @@ import {
   type GetRowIdParams,
   type GridApi,
   type IRowNode,
+  type PostSortRowsParams,
+  type RowClassParams,
 } from 'ag-grid-community';
 import { PRODUCTS, type OrderRow } from '../types';
 import AutoCompleteEditor from './AutoCompleteEditor';
 import { CheckboxEditor, CheckboxRenderer } from './CheckboxCell';
+import RowActionsRenderer from './RowActionsRenderer';
+import SortableHeader, { setSnapshotSort } from './SortableHeader';
 
 const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
 const money = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY', minimumFractionDigits: 2 });
-const numberParser = (params: { newValue: string | null | undefined }) => {
-  const value = Number(String(params.newValue ?? '').replace(/,/g, ''));
-  return Number.isFinite(value) ? value : 0;
+const formatMoney = (value: number | null | undefined) => (value == null ? '' : money.format(value));
+
+/** 空值保持 null：空串/非数字都返回 null，不用 0 冒充未输入。 */
+const numberParser = (params: { newValue: string | null | undefined }): number | null => {
+  const raw = String(params.newValue ?? '').trim().replace(/,/g, '');
+  if (raw === '') return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
 };
-const enabledParser = (params: { newValue: string | boolean | null | undefined }) => {
+const enabledParser = (params: { newValue: string | boolean | null | undefined }): boolean => {
   const value = String(params.newValue ?? '').trim().toLowerCase();
   return value === 'true' || value === '1' || value === '启用' || value === '是';
 };
@@ -64,7 +73,6 @@ function parseTsv(text: string): string[][] {
   row.push(field);
   rows.push(row);
 
-  // Excel for Windows 常在最后多带一个换行，去掉由此产生的空行
   while (rows.length > 1) {
     const last = rows[rows.length - 1];
     if (last.length === 1 && last[0].trim() === '') rows.pop();
@@ -73,28 +81,29 @@ function parseTsv(text: string): string[][] {
   return rows;
 }
 
-/** 按字段类型转换粘贴进来的原始文本，与列上的 valueParser 保持一致的语义。 */
-function parsePastedValue(field: string | undefined, raw: string): string | number | boolean {
+function parsePastedValue(field: string | undefined, raw: string): string | number | boolean | null {
   if (field === 'qty' || field === 'price') return numberParser({ newValue: raw });
   if (field === 'enabled') return enabledParser({ newValue: raw });
   return raw;
 }
 
 const INITIAL_ROWS: OrderRow[] = [
-  { id: 'seed-1', product: '苹果 iPhone 16 Pro', qty: 2, price: 8999, amount: 17998, enabled: true },
-  { id: 'seed-2', product: '联想 ThinkPad X1', qty: 1, price: 12999, amount: 12999, enabled: true },
-  { id: 'seed-3', product: '机械键盘 87键', qty: 3, price: 499, amount: 1497, enabled: false },
+  { id: 'seed-1', product: '苹果 iPhone 16 Pro', qty: 2, stock: 128, price: 8999, amount: 17998, enabled: true },
+  { id: 'seed-2', product: '联想 ThinkPad X1', qty: 1, stock: 45, price: 12999, amount: 12999, enabled: true },
+  { id: 'seed-3', product: '机械键盘 87键', qty: 3, stock: 260, price: 499, amount: 1497, enabled: false },
 ];
 
+// Excel 示例与表格列一一对应：商品 / 可用库存(只读) / 数量 / 单价 / 金额(只读) / 启用
+const SAMPLE_HEADERS = ['商品名称', '可用库存(只读)', '数量', '单价', '金额(自动算)', '启用'];
 const SAMPLE_ROWS: string[][] = [
-  ['小米 15 Ultra', '2', '6499'],
-  ['索尼 WH-1000XM6', '1', '2999'],
-  ['显示器 27寸 4K', '4', '1899'],
-  ['MacBook Air M4', '1', '8999'],
-  ['罗技 MX Master 4', '2', '899'],
-  ['华为 Mate 70', '3', '5999'],
+  ['小米 15 Ultra', '999', '2', '6499', '', '是'],
+  ['索尼 WH-1000XM6', '999', '1', '2999', '', '是'],
+  ['显示器 27寸 4K', '999', '4', '1899', '', '是'],
+  ['MacBook Air M4', '999', '1', '8999', '', '是'],
+  ['罗技 MX Master 4', '999', '2', '899', '', '是'],
+  ['华为 Mate 70', '999', '3', '5999', '', '是'],
 ];
-const SAMPLE_TSV = ['商品名称', '数量', '单价', '金额(自动算)', ...SAMPLE_ROWS.map((row) => row.join('\t'))].join('\n');
+const SAMPLE_TSV = [SAMPLE_HEADERS.join('\t'), ...SAMPLE_ROWS.map((row) => row.join('\t'))].join('\n');
 
 const gridTheme = themeQuartz.withParams({
   fontFamily: 'system-ui, "Microsoft YaHei", sans-serif',
@@ -102,33 +111,147 @@ const gridTheme = themeQuartz.withParams({
   headerFontSize: 13,
 });
 
+const makeBlankRow = (): OrderRow => ({
+  id: crypto.randomUUID(),
+  product: '',
+  qty: null,
+  stock: null,
+  price: null,
+  amount: null,
+  enabled: true,
+  spare: true,
+});
+
 export default function OrderGrid() {
-  const [pasteInfo, setPasteInfo] = useState('尚未粘贴，初始 3 行');
+  const [rowData, setRowData] = useState<OrderRow[]>(INITIAL_ROWS);
+  const [pasteInfo, setPasteInfo] = useState('尚未粘贴，初始 3 行 + 1 空行');
   const [logs, setLogs] = useState<string[]>([]);
   const [stats, setStats] = useState({ rows: INITIAL_ROWS.length, total: 0 });
   const apiRef = useRef<GridApi<OrderRow> | null>(null);
+  const freezingRef = useRef(false);
 
   const pushLog = useCallback((message: string) => {
     const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
     setLogs((previous) => [`[${time}] ${message}`, ...previous].slice(0, 40));
   }, []);
 
+  /** 统计时跳过哨兵空行，行数与金额合计都只算真实数据行。 */
   const refreshStats = useCallback(() => {
     const api = apiRef.current;
     if (!api) return;
     let rows = 0;
     let total = 0;
     api.forEachNode((node) => {
+      if (node.data?.spare) return;
       rows += 1;
       total += Number(node.data?.amount) || 0;
     });
     setStats({ rows, total });
   }, []);
 
+  /** 末尾空行：任一业务字段填了值就转正，并在末尾补一个新的哨兵行。 */
+  const ensureTrailingBlankRow = useCallback(
+    (api: GridApi<OrderRow>) => {
+      let spareNode: IRowNode<OrderRow> | undefined;
+      api.forEachNode((node) => {
+        if (node.data?.spare) spareNode = node;
+      });
+      if (spareNode) {
+        const data = spareNode.data!;
+        const filled = Boolean(data.product) || data.qty != null || data.price != null;
+        if (!filled) return; // 仍是空行，不用补
+        // 转正：直接改标记 + redrawRows 让 getRowClass 重新计算（applyTransaction update 不会重算 row class）
+        data.spare = false;
+        api.redrawRows({ rowNodes: [spareNode] });
+      }
+      api.applyTransaction({ add: [makeBlankRow()] });
+      refreshStats();
+    },
+    [refreshStats],
+  );
+
+  /** 统一更新数据：React state 与 grid 内部保持一致。 */
+  const setGridData = useCallback((rows: OrderRow[]) => {
+    setRowData(rows);
+    apiRef.current?.setGridOption('rowData', rows);
+  }, []);
+
+  /**
+   * 严格快照排序：排序完成后立即把视觉顺序固化到数据模型，并清除 sortModel。
+   * 这样后续新增/修改/删除都不再触发重排——Handsontable 早期版本的语义。
+   * 清除 sortModel 会再次触发 onSortChanged，用 freezingRef 防递归。
+   */
+  const onSortChanged = useCallback(() => {
+    const api = apiRef.current;
+    if (!api || freezingRef.current) return;
+    const hasSort = api.getColumnState().some((column) => Boolean(column.sort));
+    if (!hasSort) {
+      // 固化排序后会主动清空 sortModel，这里不能反过来清箭头，
+      // 否则清 sortModel 的二次 sortChanged 会抹掉刚画好的快照标记。
+      // 用户取消排序时由 SortableHeader.cycleSort 同步 setSnapshotSort(null)。
+      return;
+    }
+
+    freezingRef.current = true;
+    // 记录快照排序状态，供自定义列头绘制箭头（清除 sortModel 后原生箭头会消失）
+    const sortedColumn = api.getColumnState().find((column) => Boolean(column.sort));
+    if (sortedColumn?.sort) {
+      setSnapshotSort({ colId: sortedColumn.colId!, direction: sortedColumn.sort === 'asc' ? 'asc' : 'desc' });
+    }
+    const ordered: OrderRow[] = [];
+    // 用视觉顺序（过滤+排序后）收集，哨兵行由 postSortRows 固定在末尾，一并保留
+    api.forEachNodeAfterFilterAndSort((node) => {
+      if (node.data) ordered.push({ ...node.data });
+    });
+    setGridData(ordered);
+    api.applyColumnState({ state: api.getColumnState().map((column) => ({ colId: column.colId, sort: null })) });
+    pushLog(`排序已固化为快照（${ordered.length} 行），后续增删改不再重排`);
+    queueMicrotask(() => { freezingRef.current = false; });
+  }, [pushLog, setGridData]);
+
+  /** 需求 1：排序后把哨兵空行强制挪到末尾（Handsontable minSpareRows 的效果）。 */
+  const postSortRows = useCallback((params: PostSortRowsParams<OrderRow>) => {
+    const nodes = params.nodes;
+    const spare: IRowNode<OrderRow>[] = [];
+    const normal: IRowNode<OrderRow>[] = [];
+    nodes.forEach((node) => (node.data?.spare ? spare : normal).push(node));
+    if (spare.length === 0) return;
+    params.nodes.length = 0;
+    normal.forEach((node) => params.nodes.push(node));
+    spare.forEach((node) => params.nodes.push(node));
+  }, []);
+
+  /**
+   * 行操作：插入/删除。
+   * 排序说明（实测 v37）：修改单元格、删除行不会触发重排（快照语义）；新增行会触发一次全局重排。
+   * addIndex 用数据模型索引（forEachNode 的序号），不是视觉 rowIndex——排序时两者不同。
+   */
+  const insertRowAbove = useCallback((node: IRowNode<OrderRow>) => {
+    const api = apiRef.current;
+    if (!api) return;
+    let dataIndex = -1;
+    api.forEachNode((n, index) => {
+      if (n === node) dataIndex = index;
+    });
+    const newRow: OrderRow = { ...makeBlankRow(), spare: false };
+    api.applyTransaction({ add: [newRow], addIndex: dataIndex >= 0 ? dataIndex : null });
+    refreshStats();
+    pushLog(`在row-index=${node.rowIndex} 行上方插入新行（数据索引 ${dataIndex}）`);
+  }, [pushLog, refreshStats]);
+
+  const deleteRow = useCallback((node: IRowNode<OrderRow>) => {
+    const api = apiRef.current;
+    if (!api || !node.data || node.data.spare) return;
+    const product = node.data.product || '(空行)';
+    api.applyTransaction({ remove: [node.data] });
+    refreshStats();
+    pushLog(`删除行：${product}`);
+  }, [pushLog, refreshStats]);
+
   const recalculateAmount = useCallback((node: IRowNode<OrderRow>) => {
     const row = node.data;
     if (!row) return;
-    const amount = round2((Number(row.qty) || 0) * (Number(row.price) || 0));
+    const amount = row.qty == null || row.price == null ? null : round2(row.qty * row.price);
     if (row.amount !== amount) node.setDataValue('amount', amount, 'amountRecalc');
   }, []);
 
@@ -140,17 +263,20 @@ export default function OrderGrid() {
       if (field === 'qty' || field === 'price') {
         recalculateAmount(event.node);
         const row = event.node.data;
-        if (row) pushLog(`  └ 联动重算金额 = ${money.format(row.amount)}`);
+        if (row) pushLog(`  └ 联动重算金额 = ${formatMoney(row.amount)}`);
+      }
+      // 编辑了哨兵行 → 转正并自动补下一行空行（粘贴场景由 handlePaste 统一补，避免逐格重复）
+      if (event.node.data?.spare && event.source !== 'paste') {
+        ensureTrailingBlankRow(event.api);
       }
       refreshStats();
     },
-    [pushLog, recalculateAmount, refreshStats],
+    [pushLog, recalculateAmount, ensureTrailingBlankRow, refreshStats],
   );
 
   // 需求 1：Community 版没有 ClipboardModule，自己监听 paste、解析 TSV、按需增行、写入数据。
   const handlePaste = useCallback(
     (event: ClipboardEvent<HTMLDivElement>) => {
-      // 焦点在自定义 editor 的输入框时，交回浏览器默认粘贴行为
       if ((event.target as HTMLElement).closest('input, textarea')) return;
 
       const api = apiRef.current;
@@ -169,6 +295,7 @@ export default function OrderGrid() {
       }
 
       const startRow = focused.rowIndex;
+      // Excel 列与表格列一一对应：从聚焦列开始连续取 N 列，只读列也占位但跳过写入
       const columns: Column<OrderRow>[] = [];
       let column: Column<OrderRow> | null = focused.column as Column<OrderRow>;
       for (let index = 0; index < data[0].length && column; index += 1) {
@@ -186,15 +313,12 @@ export default function OrderGrid() {
           const row: Record<string, unknown> = { enabled: true };
           columns.forEach((currentColumn, columnIndex) => {
             const field = currentColumn.getColDef().field;
-            if (field) row[field] = clipboardRow[columnIndex] ?? '';
+            if (field && currentColumn.getColDef().editable !== false) {
+              row[field] = parsePastedValue(field, clipboardRow[columnIndex] ?? '');
+            }
           });
-          const qty = Number(row.qty) || 0;
-          const price = Number(row.price) || 0;
           row.id = crypto.randomUUID();
-          row.qty = qty;
-          row.price = price;
-          row.amount = round2(qty * price);
-          row.enabled = true;
+          row.spare = false;
           addedRows.push(row as unknown as OrderRow);
         }
         api.applyTransaction({ add: addedRows });
@@ -205,11 +329,14 @@ export default function OrderGrid() {
         setPasteInfo(`自行解析粘贴 ${data.length} 行到已有区域（无需增行）`);
       }
 
-      // 逐列逐行写入；金额列不可编辑，跳过由联动逻辑计算；setDataValue 会触发 cellValueChanged
+      const skipped: string[] = [];
       columns.forEach((currentColumn, columnIndex) => {
         const colDef = currentColumn.getColDef();
         const field = colDef.field;
-        if (!field || field === 'amount' || colDef.editable === false) return;
+        if (!field || colDef.editable === false) {
+          if (field) skipped.push(String(colDef.headerName ?? field));
+          return;
+        }
         data.forEach((clipboardRow, rowIndex) => {
           const node = api.getDisplayedRowAtIndex(startRow + rowIndex);
           if (!node?.data) return;
@@ -217,13 +344,16 @@ export default function OrderGrid() {
           if ((node.data as unknown as Record<string, unknown>)[field] !== value) {
             node.setDataValue(field, value, 'paste');
           }
+          if (node.data.spare) api.applyTransaction({ update: [{ ...node.data, spare: false }] });
         });
       });
+      if (skipped.length) pushLog(`只读列已忽略粘贴值：${skipped.join('、')}`);
 
+      ensureTrailingBlankRow(api);
       pushLog('paste 完成，数据已写入');
       refreshStats();
     },
-    [pushLog, refreshStats],
+    [pushLog, ensureTrailingBlankRow, refreshStats],
   );
 
   const columnDefs = useMemo<ColDef<OrderRow>[]>(
@@ -234,10 +364,20 @@ export default function OrderGrid() {
         flex: 2,
         minWidth: 190,
         editable: true,
-        // 需求 2：React 自定义 AutoComplete 编辑器
+        headerComponent: SortableHeader,
         cellEditor: AutoCompleteEditor,
         cellEditorPopup: true,
         cellEditorParams: { options: PRODUCTS },
+      },
+      {
+        headerName: '可用库存（只读）',
+        field: 'stock',
+        flex: 1,
+        minWidth: 130,
+        editable: false, // 只读：粘贴时占位但忽略值
+        headerComponent: SortableHeader,
+        cellClass: 'readonly-cell',
+        valueFormatter: (params) => (params.value == null ? '' : String(params.value)),
       },
       {
         headerName: '数量',
@@ -245,6 +385,7 @@ export default function OrderGrid() {
         flex: 1,
         minWidth: 100,
         editable: true,
+        headerComponent: SortableHeader,
         cellEditor: 'agNumberCellEditor',
         valueParser: numberParser,
       },
@@ -254,9 +395,10 @@ export default function OrderGrid() {
         flex: 1,
         minWidth: 130,
         editable: true,
+        headerComponent: SortableHeader,
         cellEditor: 'agNumberCellEditor',
         valueParser: numberParser,
-        valueFormatter: (params) => money.format(Number(params.value) || 0),
+        valueFormatter: (params) => formatMoney(params.value),
       },
       {
         headerName: '金额（自动计算）',
@@ -264,35 +406,49 @@ export default function OrderGrid() {
         flex: 1,
         minWidth: 160,
         editable: false,
+        headerComponent: SortableHeader,
         cellClass: 'amount-cell',
-        valueFormatter: (params) => money.format(Number(params.value) || 0),
+        valueFormatter: (params) => formatMoney(params.value),
       },
       {
         headerName: '启用',
         field: 'enabled',
         width: 110,
         editable: true,
-        // 需求 2：React 自定义 Checkbox 渲染器 + 编辑器
+        headerComponent: SortableHeader,
         cellRenderer: CheckboxRenderer,
         cellEditor: CheckboxEditor,
         cellEditorPopup: true,
         valueParser: enabledParser,
       },
+      {
+        colId: 'actions',
+        headerName: '操作',
+        pinned: 'right',
+        width: 84,
+        sortable: false,
+        filter: false,
+        resizable: false,
+        editable: false,
+        cellRenderer: RowActionsRenderer,
+        cellRendererParams: {
+          onInsertAbove: (node: IRowNode<OrderRow>) => insertRowAbove(node),
+          onDelete: (node: IRowNode<OrderRow>) => deleteRow(node),
+        },
+      },
     ],
-    [],
+    [insertRowAbove, deleteRow],
   );
 
-  const defaultColDef = useMemo(
-    () => ({ sortable: true, resizable: true, filter: true }),
-    [],
-  );
+  const defaultColDef = useMemo(() => ({ sortable: true, resizable: true, filter: true }), []);
   const getRowId = useCallback((params: GetRowIdParams<OrderRow>) => params.data.id, []);
+  const getRowClass = useCallback((params: RowClassParams<OrderRow>) => (params.data?.spare ? 'spare-row' : ''), []);
 
   const copySample = async () => {
     try {
       await navigator.clipboard.writeText(SAMPLE_TSV);
       setPasteInfo('示例数据已复制，点击网格最后一个单元格后按 Ctrl+V');
-      pushLog('已复制 6 行 TSV 示例数据到系统剪贴板');
+      pushLog('已复制 6 行 × 6 列 TSV（含只读库存列）到系统剪贴板');
     } catch {
       setPasteInfo('自动复制失败，请手动选中下方表格后复制');
     }
@@ -305,7 +461,7 @@ export default function OrderGrid() {
           <span className="badge">1</span>
           <div>
             <h2>Excel 区域复制 → 粘贴 → 自动增行</h2>
-            <p>Community 版无 ClipboardModule，粘贴由应用自己解析。点按钮复制示例数据（或直接从 Excel 复制一个区域），选中表格最后一个单元格按 Ctrl+V。</p>
+            <p>Community 版无 ClipboardModule，粘贴由应用自己解析。Excel 列与表格列一一对应；只读列在 Excel 中有值也会被忽略。末尾始终保留一个空行，排序时也排最后。</p>
           </div>
         </div>
         <div className="sample-bar">
@@ -314,12 +470,14 @@ export default function OrderGrid() {
         </div>
         <table className="sample-table">
           <thead>
-            <tr><th>商品名称</th><th>数量</th><th>单价</th><th>金额（不用复制）</th></tr>
+            <tr>{SAMPLE_HEADERS.map((header) => <th key={header}>{header}</th>)}</tr>
           </thead>
           <tbody>
             {SAMPLE_ROWS.map((row) => (
               <tr key={row[0]}>
-                <td>{row[0]}</td><td>{row[1]}</td><td>{row[2]}</td><td className="muted">自动计算</td>
+                {row.map((cell, index) => (
+                  <td key={index} className={index === 1 || index === 4 ? 'muted' : ''}>{cell || '自动计算'}</td>
+                ))}
               </tr>
             ))}
           </tbody>
@@ -330,23 +488,26 @@ export default function OrderGrid() {
         <div className="grid-wrap" onPaste={handlePaste}>
           <AgGridReact<OrderRow>
             theme={gridTheme}
-            rowData={INITIAL_ROWS}
+            rowData={rowData}
             columnDefs={columnDefs}
             defaultColDef={defaultColDef}
             getRowId={getRowId}
+            getRowClass={getRowClass}
+            postSortRows={postSortRows}
             onGridReady={(params) => {
               apiRef.current = params.api;
-              refreshStats();
-              pushLog('表格就绪：3 行初始数据（Community / MIT）');
+              ensureTrailingBlankRow(params.api);
+              pushLog('表格就绪：3 行数据 + 1 空行（Community / MIT）');
             }}
             onCellValueChanged={onCellValueChanged}
+            onSortChanged={onSortChanged}
             animateRows
             stopEditingWhenCellsLoseFocus
           />
         </div>
         <div className="stat-bar">
-          <span>当前行数 <strong>{stats.rows}</strong></span>
-          <span>金额合计 <strong>{money.format(stats.total)}</strong></span>
+          <span>当前数据行 <strong>{stats.rows}</strong></span>
+          <span>金额合计 <strong>{formatMoney(stats.total)}</strong></span>
         </div>
       </section>
 
@@ -355,7 +516,7 @@ export default function OrderGrid() {
           <span className="badge">2 · 3</span>
           <div>
             <h2>内嵌组件 &amp; 值变更监听</h2>
-            <p>双击「商品名称」弹出 AutoComplete；「启用」列点击/双击切换 Checkbox。改数量或单价，金额自动重算，下方实时记录事件。</p>
+            <p>双击「商品名称」弹出 AutoComplete（宽度自适应单元格）；「启用」列点击/双击切换 Checkbox。数量或单价留空则金额为空，否则自动重算。</p>
           </div>
         </div>
         <div className="log-head"><span>事件日志（最近 {logs.length} 条）</span><button type="button" onClick={() => setLogs([])}>清空</button></div>
