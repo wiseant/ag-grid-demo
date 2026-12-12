@@ -147,6 +147,132 @@ button { font-family: inherit; cursor: pointer; }
 }
 .autocomplete-list li.is-active,
 .autocomplete-list li:not(.autocomplete-head):hover { background: #eff4ff; color: #1d4ed8; }
+
+/* 商品名称列的搜索图标 */
+.product-name-cell { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; height: 100%; }
+.product-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.product-search-trigger {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid #d1d5db;
+  border-radius: 5px;
+  background: #fff;
+  color: #6b7280;
+}
+.product-search-trigger:hover { background: #eff4ff; border-color: #2563eb; color: #1d4ed8; }
+.readonly-cell .product-name-cell { color: #6b7280; }
+
+/* 商品选择弹窗 */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20000;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(15 23 42 / 45%);
+}
+.product-search-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(900px, 100%);
+  max-height: min(720px, 90vh);
+  overflow: hidden;
+  background: #fff;
+  border-radius: 10px;
+  box-shadow: 0 24px 64px rgb(0 0 0 / 28%);
+}
+.dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid #e5e7eb;
+}
+.dialog-header h3 { margin: 0; font-size: 16px; font-weight: 620; }
+.dialog-hint { color: #9ca3af; font-size: 12px; }
+.dialog-current {
+  display: grid;
+  grid-template-columns: 70px 90px 110px minmax(160px, 1.4fr) minmax(140px, 1.2fr) 80px;
+  gap: 8px;
+  align-items: center;
+  margin: 12px 18px 0;
+  padding: 8px 12px;
+  background: #f8fafc;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  color: #4b5563;
+  font-size: 12px;
+}
+.dialog-current-label { color: #2563eb; font-weight: 600; }
+.dialog-filters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 14px 18px;
+  border-bottom: 1px solid #e5e7eb;
+}
+.dialog-filter label { display: block; margin-bottom: 4px; color: #6b7280; font-size: 12px; }
+.dialog-filter input, .dialog-filter select {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+}
+.dialog-filter-stock { display: grid; grid-template-columns: 72px 1fr; gap: 6px; }
+.dialog-table { flex: 1; min-height: 180px; overflow: auto; padding: 0 18px; }
+.dialog-row {
+  display: grid;
+  grid-template-columns: 70px 110px minmax(150px, 1.5fr) minmax(140px, 1.3fr) 60px;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  border-bottom: 1px solid #f1f5f9;
+  font-size: 13px;
+  cursor: pointer;
+}
+.dialog-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dialog-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f8fafc;
+  color: #6b7280;
+  font-weight: 600;
+  cursor: default;
+}
+.dialog-row.is-selected { background: #eff4ff; color: #1d4ed8; }
+.dialog-empty { padding: 36px; color: #9ca3af; text-align: center; }
+.dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 18px;
+  border-top: 1px solid #e5e7eb;
+}
+.dialog-footer-left { display: flex; align-items: center; gap: 16px; }
+.dialog-pager { display: flex; align-items: center; gap: 8px; color: #6b7280; font-size: 12px; }
+.dialog-pager button, .dialog-actions button {
+  padding: 5px 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  background: #fff;
+  font-size: 12px;
+}
+.dialog-pager button:disabled, .dialog-actions button:disabled { opacity: .5; cursor: not-allowed; }
+.dialog-selected { color: #6b7280; font-size: 12px; }
+.dialog-actions { display: flex; gap: 8px; }
+.dialog-actions button.primary { border-color: #2563eb; background: #2563eb; color: #fff; font-weight: 600; }
+.dialog-actions button.primary:hover:not(:disabled) { background: #1d4ed8; }
+
 .checkbox-cell { display: inline-flex; align-items: center; gap: 6px; height: 100%; cursor: pointer; }
 .checkbox-editor { width: 16px; height: 16px; }
 

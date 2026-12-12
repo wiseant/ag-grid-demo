@@ -41,6 +41,9 @@ npm run dev
 - 候选数据定义在 `types.ts` 的 `PRODUCTS`，当前是内存静态对象数组；后续可替换为后端查询结果。
 - 下拉列表用 React portal 挂到 `document.body` + `position: fixed` 定位，脱离 AG Grid 单元格/视口的 `overflow` 裁剪；下方空间不足时自动上翻，外部滚动时关闭。
 - 编辑器输入框仍用 `eGridCell.getBoundingClientRect()` 锁定单元格宽高；下拉列表单独给到 560px 宽、260px 最大高度。
+- **商品搜索弹窗**：「商品名称」列右侧有搜索图标，点击打开条件查询弹窗。条件含编号/名称/规格模糊匹配和库存比较（`= / > / >= / < / <=`）；列表客户端分页（每页 5 条），单选高亮，选中状态按 `productId` 保存，翻页不丢。
+- 弹窗确定时走与 AutoComplete 完全相同的 `applyProductSelection`，回写 5 列；双击列表行等同于点击确定；取消或 ESC 关闭且不写表格。
+- 弹窗顶部“当前商品”区由 `currentProduct` 参数控制；未传或不匹配时整块不渲染，不占空间。
 - **Checkbox**：「启用」列点击或双击切换。
 
 ### 4. 值变更监听 → 数量 / 单价 / 金额三向联动

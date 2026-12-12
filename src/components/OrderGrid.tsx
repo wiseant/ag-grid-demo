@@ -14,6 +14,8 @@ import {
 import { PRODUCTS, type OrderRow, type ProductOption } from '../types';
 import AutoCompleteEditor from './AutoCompleteEditor';
 import { CheckboxEditor, CheckboxRenderer } from './CheckboxCell';
+import ProductNameRenderer from './ProductNameRenderer';
+import ProductSearchDialog from './ProductSearchDialog';
 import RowActionsRenderer from './RowActionsRenderer';
 import SortableHeader, { setSnapshotSort } from './SortableHeader';
 
@@ -165,6 +167,7 @@ export default function OrderGrid() {
   const [pasteInfo, setPasteInfo] = useState('尚未粘贴，初始 3 行 + 1 空行');
   const [logs, setLogs] = useState<string[]>([]);
   const [stats, setStats] = useState({ rows: INITIAL_ROWS.length, total: 0 });
+  const [productSearchNode, setProductSearchNode] = useState<IRowNode<OrderRow> | null>(null);
   const apiRef = useRef<GridApi<OrderRow> | null>(null);
   const freezingRef = useRef(false);
   const pasteSyncRef = useRef(false);
@@ -188,6 +191,16 @@ export default function OrderGrid() {
       pushLog(`选择商品 ${product.code}：已回写商品ID / 编码 / 名称 / 规格 / 可用库存`);
     },
     [pushLog],
+  );
+
+  const openProductSearch = useCallback((node: IRowNode<OrderRow>) => setProductSearchNode(node), []);
+  const cancelProductSearch = useCallback(() => setProductSearchNode(null), []);
+  const confirmProductSearch = useCallback(
+    (product: ProductOption) => {
+      if (productSearchNode) applyProductSelection(productSearchNode, product);
+      setProductSearchNode(null);
+    },
+    [productSearchNode, applyProductSelection],
   );
 
   /** 统计时跳过哨兵空行，行数与金额合计都只算真实数据行。 */
@@ -540,6 +553,8 @@ export default function OrderGrid() {
         editable: false,
         headerComponent: SortableHeader,
         cellClass: 'readonly-cell',
+        cellRenderer: ProductNameRenderer,
+        cellRendererParams: { onSearch: openProductSearch },
       },
       {
         headerName: '规格（只读）',
@@ -620,7 +635,7 @@ export default function OrderGrid() {
         },
       },
     ],
-    [insertRowAbove, deleteRow],
+    [insertRowAbove, deleteRow, openProductSearch],
   );
 
   const defaultColDef = useMemo(() => ({ sortable: true, resizable: true, filter: true }), []);
@@ -636,6 +651,11 @@ export default function OrderGrid() {
       setPasteInfo('自动复制失败，请手动选中下方表格后复制');
     }
   };
+
+  const searchProductId = productSearchNode?.data?.productId;
+  const currentSearchProduct = searchProductId
+    ? PRODUCTS.find((product) => product.id === searchProductId) ?? null
+    : null;
 
   return (
     <>
@@ -659,7 +679,7 @@ export default function OrderGrid() {
             {SAMPLE_ROWS.map((row) => (
               <tr key={row[0]}>
                 {row.map((cell, index) => (
-                  <td key={index} className={index === 1 || index === 4 ? 'muted' : ''}>{cell || '自动计算'}</td>
+                  <td key={index} className={index === 1 || index === 2 || index === 3 ? 'muted' : ''}>{cell || '自动计算'}</td>
                 ))}
               </tr>
             ))}
@@ -699,7 +719,7 @@ export default function OrderGrid() {
           <span className="badge">2 · 3</span>
           <div>
             <h2>内嵌组件 &amp; 值变更监听</h2>
-            <p>双击「商品编码」弹出 5 列 AutoComplete，选择后回写商品ID（隐藏只读）/编码/名称/规格/库存；「启用」列点击切换 Checkbox。数量/单价/金额三向联动：数量×单价算金额（2 位），金额÷单价算数量、金额÷数量算单价（3 位）；手动输入金额时单价优先反推数量。联动结果使用独立事件源，不会回灌死循环。</p>
+            <p>双击「商品编码」弹出 5 列 AutoComplete，或点击「商品名称」右侧搜索图标打开条件查询弹窗；两种方式都回写商品ID（隐藏只读）/编码/名称/规格/库存。「启用」列点击切换 Checkbox。数量/单价/金额三向联动：数量×单价算金额（2 位），金额÷单价算数量、金额÷数量算单价（3 位）；手动输入金额时单价优先反推数量。联动结果使用独立事件源，不会回灌死循环。</p>
           </div>
         </div>
         <div className="log-head"><span>事件日志（最近 {logs.length} 条）</span><button type="button" onClick={() => setLogs([])}>清空</button></div>
@@ -707,6 +727,14 @@ export default function OrderGrid() {
           {logs.length === 0 ? <div className="log-empty">等待操作…</div> : logs.map((line, index) => <div key={`${index}-${line}`}>{line}</div>)}
         </div>
       </section>
+
+      {productSearchNode && (
+        <ProductSearchDialog
+          currentProduct={currentSearchProduct}
+          onConfirm={confirmProductSearch}
+          onCancel={cancelProductSearch}
+        />
+      )}
     </>
   );
 }
